@@ -886,6 +886,7 @@ export default function App() {
     (async () => {
       try {
         const loadedTasks = await loadTasks();
+        tasksRef.current = loadedTasks;
         setTasks(loadedTasks);
       } catch (err) {
         console.error(err);
@@ -905,6 +906,26 @@ export default function App() {
     setAskingName(false);
   };
 
+  // Always-current copy of the task list. Changes are worked out from this
+  // directly, never inside a React state updater: React may run updaters
+  // later, after the save call has already been skipped, which previously
+  // meant edits showed on screen but were never written to the database.
+  const tasksRef = useRef(null);
+  const commitTasks = (next) => {
+    tasksRef.current = next;
+    setTasks(next);
+  };
+
+  const [saveError, setSaveError] = useState("");
+  const save = async (fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      console.error("Save failed:", err);
+      setSaveError(err?.message || "Unknown error");
+    }
+  };
+
   const createTask = async (fields) => {
     const t = {
       id: uid(),
@@ -920,48 +941,28 @@ export default function App() {
       archived: false,
       history: [historyEntry("Task created", null, null, userName || "Committee")],
     };
-    setTasks((prev) => [t, ...prev]);
-    try {
-      await persistNewTasks([t]);
-    } catch (err) {
-      console.error("Failed to save new task:", err);
-    }
+    commitTasks([t, ...tasksRef.current]);
+    await save(() => persistNewTasks([t]));
   };
 
   const updateTask = async (id, patch, historyEntries) => {
-    let updated = null;
-    setTasks((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
-        updated = { ...t, ...patch, history: [...t.history, ...(historyEntries || [])] };
-        return updated;
-      })
-    );
-    if (updated) {
-      try {
-        await persistTask(updated);
-      } catch (err) {
-        console.error("Failed to save task update:", err);
-      }
-    }
+    const current = tasksRef.current.find((t) => t.id === id);
+    if (!current) return;
+    const updated = { ...current, ...patch, history: [...current.history, ...(historyEntries || [])] };
+    commitTasks(tasksRef.current.map((t) => (t.id === id ? updated : t)));
+    await save(() => persistTask(updated));
   };
 
   const archiveTask = async (id) => {
-    let updated = null;
-    setTasks((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
-        updated = { ...t, archived: true, history: [...t.history, historyEntry("Archived", null, null, userName || "Committee")] };
-        return updated;
-      })
-    );
-    if (updated) {
-      try {
-        await persistTask(updated);
-      } catch (err) {
-        console.error("Failed to archive task:", err);
-      }
-    }
+    const current = tasksRef.current.find((t) => t.id === id);
+    if (!current) return;
+    const updated = {
+      ...current,
+      archived: true,
+      history: [...current.history, historyEntry("Archived", null, null, userName || "Committee")],
+    };
+    commitTasks(tasksRef.current.map((t) => (t.id === id ? updated : t)));
+    await save(() => persistTask(updated));
   };
 
   const activeTasks = useMemo(() => (tasks || []).filter((t) => !t.archived), [tasks]);
@@ -1066,6 +1067,17 @@ export default function App() {
               Skip
             </button>
           </div>
+        </div>
+      )}
+
+      {saveError && (
+        <div className="bcc-save-error" role="alert">
+          <span>
+            <strong>Your last change wasn't saved.</strong> Check your connection, then reload and try again. ({saveError})
+          </span>
+          <button type="button" className="bcc-btn-secondary" onClick={() => window.location.reload()}>
+            Reload
+          </button>
         </div>
       )}
 
@@ -1262,6 +1274,12 @@ function Styles() {
         padding: 18px; margin-top: 16px; color: var(--ink); font-size: 14px; line-height: 1.6;
       }
       .bcc-load-error strong { color: var(--overdue); display: block; margin-bottom: 6px; }
+
+      .bcc-save-error {
+        background: #FBEAEC; border-bottom: 1px solid #F1C2C8; color: var(--overdue);
+        padding: 10px 16px; font-size: 13px; display: flex; flex-wrap: wrap;
+        align-items: center; justify-content: space-between; gap: 8px 12px;
+      }
       .bcc-load-error code {
         background: var(--cream); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-size: 12.5px;
       }
